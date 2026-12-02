@@ -1827,10 +1827,12 @@ static int ax25_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 	 */
 	/*
 	 * Data that arrived before the link was closed can still be read:
-	 * the peer often sends its last message just before DISC.
+	 * the peer often sends its last message just before DISC. A listening
+	 * socket queues its pending connections there: never read those.
 	 */
 	if (sk->sk_type == SOCK_SEQPACKET && sk->sk_state != TCP_ESTABLISHED &&
-	    skb_queue_empty(&sk->sk_receive_queue)) {
+	    (sk->sk_state == TCP_LISTEN ||
+	     skb_queue_empty(&sk->sk_receive_queue))) {
 		err =  -ENOTCONN;
 		goto out;
 	}
