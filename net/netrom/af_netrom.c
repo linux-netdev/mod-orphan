@@ -1244,9 +1244,12 @@ static int nr_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 	/*
 	 * Data that arrived before the circuit was closed can still be read:
 	 * the peer often sends its last message just before DISC REQUEST.
+	 * A listening socket queues its pending connections there: never
+	 * read those.
 	 */
 	if (sk->sk_state != TCP_ESTABLISHED &&
-	    skb_queue_empty(&sk->sk_receive_queue)) {
+	    (sk->sk_state == TCP_LISTEN ||
+	     skb_queue_empty(&sk->sk_receive_queue))) {
 		release_sock(sk);
 		return -ENOTCONN;
 	}
