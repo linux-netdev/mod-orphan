@@ -1484,9 +1484,12 @@ static int rose_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 	/*
 	 * Data that arrived before the call was cleared can still be read:
 	 * the peer often sends its last message just before CLEAR REQUEST.
+	 * A listening socket queues its pending connections there: never
+	 * read those.
 	 */
 	if (sk->sk_state != TCP_ESTABLISHED &&
-	    skb_queue_empty(&sk->sk_receive_queue))
+	    (sk->sk_state == TCP_LISTEN ||
+	     skb_queue_empty(&sk->sk_receive_queue)))
 		return -ENOTCONN;
 
 	/* Now we can treat all alike */
