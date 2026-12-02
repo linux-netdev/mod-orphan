@@ -997,9 +997,15 @@ static bool rose_same_call(const struct rose_route *rose_route,
 /*
  *	A packet for a logical channel we have no call on, neither a socket
  *	nor a through route: tell the neighbour, as X.25 does, so that it
- *	does not keep a dead call. A Clear Request is confirmed, a Clear
- *	Confirmation needs no answer, any other packet gets a Clear Request
- *	(local procedure error, diagnostic 36: unassigned logical channel).
+ *	does not keep a dead call. Any packet gets a Clear Request (local
+ *	procedure error, diagnostic 36: unassigned logical channel), except
+ *	the two that end a call.
+ *
+ *	A Clear Request is not confirmed, although X.25 would: a Linux
+ *	neighbour without this code and with routing_control off answers
+ *	a Clear Confirmation on a channel it does not know with a Clear
+ *	Request, and the two would go on for ever. The neighbour frees the
+ *	channel when its T3 expires.
  *	Never called for a Call Request.
  */
 static void rose_unknown_lci(struct rose_neigh *rose_neigh, unsigned int lci,
@@ -1007,8 +1013,6 @@ static void rose_unknown_lci(struct rose_neigh *rose_neigh, unsigned int lci,
 {
 	switch (frametype) {
 	case ROSE_CLEAR_REQUEST:
-		rose_transmit_clear_confirmation(rose_neigh, lci);
-		break;
 	case ROSE_CLEAR_CONFIRMATION:
 		break;
 	default:
