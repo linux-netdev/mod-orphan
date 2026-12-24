@@ -912,7 +912,7 @@ static int ax25_getsockopt(struct socket *sock, int level, int optname,
 
 		if (ax25_dev != NULL && ax25_dev->dev != NULL) {
 			strscpy(devname, ax25_dev->dev->name, sizeof(devname));
-			length = strlen(devname) + 1;
+			length = min_t(int, maxlen, strlen(devname) + 1);
 		} else {
 			*devname = '\0';
 			length = 1;
