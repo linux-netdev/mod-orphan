@@ -488,6 +488,7 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 		return -ENODEV;
 
 	digi.ndigi = ax25_ctl.digi_count;
+	digi.lastrepeat = -1;		/* as set by connect() */
 	for (k = 0; k < digi.ndigi; k++)
 		digi.calls[k] = ax25_ctl.digi_addr[k];
 
