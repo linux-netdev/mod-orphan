@@ -884,6 +884,26 @@ static int ax25_getsockopt(struct socket *sock, int level, int optname,
 	return copy_to_user(optval, valptr, length) ? -EFAULT : 0;
 }
 
+/*
+ * A listener queues its pending connections on sk_receive_queue, at the
+ * head, each skb owned by the new socket; data for this socket is owned by
+ * it. A socket that stopped listening, through connect() or its device
+ * going down, may still hold pending connections there.
+ */
+static bool ax25_pending_connection(struct sock *sk)
+{
+	struct sk_buff *skb;
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&sk->sk_receive_queue.lock, flags);
+	skb = skb_peek(&sk->sk_receive_queue);
+	pending = skb && skb->sk != sk;
+	spin_unlock_irqrestore(&sk->sk_receive_queue.lock, flags);
+
+	return pending;
+}
+
 static int ax25_listen(struct socket *sock, int backlog)
 {
 	struct sock *sk = sock->sk;
@@ -891,6 +911,13 @@ static int ax25_listen(struct socket *sock, int backlog)
 
 	lock_sock(sk);
 	if (sk->sk_type == SOCK_SEQPACKET && sk->sk_state != TCP_LISTEN) {
+		/*
+		 * accept() takes every skb found on the receive queue for a
+		 * pending connection: drop the unread data of a connection
+		 * this socket had before.
+		 */
+		if (!ax25_pending_connection(sk))
+			skb_queue_purge(&sk->sk_receive_queue);
 		sk->sk_max_ack_backlog = backlog;
 		sk->sk_state           = TCP_LISTEN;
 		goto out;
@@ -1280,26 +1307,6 @@ out:
 /*
  *	FIXME: nonblock behaviour looks like it may have a bug.
  */
-/*
- * A listener queues its pending connections on sk_receive_queue, at the
- * head, each skb owned by the new socket; data for this socket is owned by
- * it. A socket that stopped listening, through connect() or its device
- * going down, may still hold pending connections there.
- */
-static bool ax25_pending_connection(struct sock *sk)
-{
-	struct sk_buff *skb;
-	unsigned long flags;
-	bool pending;
-
-	spin_lock_irqsave(&sk->sk_receive_queue.lock, flags);
-	skb = skb_peek(&sk->sk_receive_queue);
-	pending = skb && skb->sk != sk;
-	spin_unlock_irqrestore(&sk->sk_receive_queue.lock, flags);
-
-	return pending;
-}
-
 static int __must_check ax25_connect(struct socket *sock,
 	struct sockaddr_unsized *uaddr, int addr_len, int flags)
 {
