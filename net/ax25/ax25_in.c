@@ -354,7 +354,17 @@ static int ax25_rcv(struct sk_buff *skb, struct net_device *dev,
 
 	ax25_digi_invert(&dp, &reverse_dp);
 
-	if ((ax25 = ax25_find_cb(&dest, &src, &reverse_dp, dev)) != NULL) {
+	ax25 = ax25_find_cb(&dest, &src, &reverse_dp, dev);
+
+	/* The peer calls again: it will not answer our last DISC */
+	if (ax25 && ((*skb->data & ~AX25_PF) == AX25_SABM ||
+		     (*skb->data & ~AX25_PF) == AX25_SABME) &&
+	    ax25_end_closing(ax25)) {
+		ax25_cb_put(ax25);
+		ax25 = NULL;
+	}
+
+	if (ax25) {
 		/*
 		 *	Process the frame. If it is queued up internally it
 		 *	returns one otherwise we free it immediately. This

@@ -305,6 +305,35 @@ ax25_cb *ax25_find_cb(const ax25_address *src_addr, ax25_address *dest_addr,
 EXPORT_SYMBOL(ax25_find_cb);
 
 /*
+ *	A new call between two stations ends a connection that its owner has
+ *	closed and that only waits for the answer to its DISC. Returns true
+ *	when ax25 was in that case.
+ */
+bool ax25_end_closing(ax25_cb *ax25)
+{
+	struct sock *sk = NULL;
+	bool closing;
+
+	/* A socket is taken off the list before it is freed */
+	spin_lock_bh(&ax25_list_lock);
+	if (!hlist_unhashed(&ax25->ax25_node))
+		sk = ax25->sk;
+	if (sk)
+		sock_hold(sk);
+	spin_unlock_bh(&ax25_list_lock);
+
+	if (!sk)
+		return false;
+
+	closing = ax25->state == AX25_STATE_2 && sock_flag(sk, SOCK_DESTROY);
+	if (closing)
+		ax25_disconnect(ax25, 0);
+	sock_put(sk);
+
+	return closing;
+}
+
+/*
  *	Add a new connection to the list unless one already exists for the
  *	same addresses, path and device. Returns NULL when the control block
  *	has been added, or the existing one, held, when there is one: looking
@@ -1474,10 +1503,14 @@ static int __must_check ax25_connect(struct socket *sock,
 	if (sk->sk_type == SOCK_SEQPACKET &&
 	    (ax25t=ax25_find_cb(&ax25->source_addr, &fsa->fsa_ax25.sax25_call, digi,
 			 ax25->ax25_dev->dev))) {
-		kfree(digi);
-		err = -EADDRINUSE;		/* Already such a connection */
+		bool closing = ax25_end_closing(ax25t);
+
 		ax25_cb_put(ax25t);
-		goto out_release;
+		if (!closing) {
+			kfree(digi);
+			err = -EADDRINUSE;	/* Already such a connection */
+			goto out_release;
+		}
 	}
 
 	spin_lock_bh(&ax25_list_lock);

@@ -34,8 +34,13 @@ void ax25_std_heartbeat_expiry(ax25_cb *ax25)
 		bh_lock_sock(sk);
 
 	switch (ax25->state) {
-	case AX25_STATE_0:
 	case AX25_STATE_2:
+		/* The peer has not answered yet: T1 sends DISC again */
+		if (timer_pending(&ax25->t1timer))
+			break;
+		fallthrough;
+
+	case AX25_STATE_0:
 		/* Magic here: If we listen() and a new link dies before it
 		   is accepted() it isn't 'dead' so doesn't get removed. */
 		if (!sk || sock_flag(sk, SOCK_DESTROY) ||
