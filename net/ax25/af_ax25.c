@@ -1971,18 +1971,16 @@ static int ax25_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 		lock_sock(sk);
 	}
 
-	if (!sk_to_ax25(sk)->pidincl)
-		skb_pull(skb, 1);		/* Remove PID */
-
-	skb_reset_transport_header(skb);
-	copied = skb->len;
+	/* Skip the PID, but do not change the skb: MSG_PEEK leaves it queued */
+	off = !sk_to_ax25(sk)->pidincl && skb->len;
+	copied = skb->len - off;
 
 	if (copied > size) {
 		copied = size;
 		msg->msg_flags |= MSG_TRUNC;
 	}
 
-	skb_copy_datagram_msg(skb, 0, msg, copied);
+	skb_copy_datagram_msg(skb, off, msg, copied);
 
 	if (msg->msg_name) {
 		ax25_digi digi;
