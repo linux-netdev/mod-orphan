@@ -1781,9 +1781,31 @@ static int ax25_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	/* Assume the worst case */
 	size = len + ax25->ax25_dev->dev->hard_header_len;
 
-	skb = sock_alloc_send_skb(sk, size, msg->msg_flags&MSG_DONTWAIT, &err);
-	if (skb == NULL)
+	/*
+	 * This may sleep until the peer acknowledges frames: do not keep the
+	 * socket locked meanwhile, and look at its state again afterwards.
+	 */
+	release_sock(sk);
+	skb = sock_alloc_send_skb(sk, size, msg->msg_flags & MSG_DONTWAIT, &err);
+	lock_sock(sk);
+	if (!skb)
 		goto out;
+
+	if (!ax25->ax25_dev) {
+		err = -ENETUNREACH;
+		kfree_skb(skb);
+		goto out;
+	}
+
+	if (sk->sk_shutdown & SEND_SHUTDOWN) {
+		err = -EPIPE;
+		kfree_skb(skb);
+		goto out;
+	}
+
+	/* connect() may have changed the path of the socket */
+	if (!usax)
+		dp = ax25->digipeat;
 
 	skb_reserve(skb, size - len);
 
