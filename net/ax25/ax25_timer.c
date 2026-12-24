@@ -45,60 +45,94 @@ void ax25_setup_timers(ax25_cb *ax25)
 	timer_setup(&ax25->idletimer, ax25_idletimer_expiry, 0);
 }
 
+/*
+ *	A pending timer holds a reference on its connection, dropped when the
+ *	timer is stopped or once its handler has run. The callers hold a
+ *	reference of their own.
+ */
+static void ax25_arm_timer(ax25_cb *ax25, struct timer_list *timer,
+			   unsigned long delay)
+{
+	if (!mod_timer(timer, jiffies + delay))
+		ax25_cb_hold(ax25);
+}
+
+static void ax25_stop_timer(ax25_cb *ax25, struct timer_list *timer)
+{
+	if (timer_delete(timer))
+		ax25_cb_put(ax25);
+}
+
+static void ax25_stop_timer_sync(ax25_cb *ax25, struct timer_list *timer)
+{
+	if (timer_delete_sync(timer))
+		ax25_cb_put(ax25);
+}
+
+/* Stop all the timers and wait for the handlers that are running */
+void ax25_stop_timers_sync(ax25_cb *ax25)
+{
+	ax25_stop_timer_sync(ax25, &ax25->timer);
+	ax25_stop_timer_sync(ax25, &ax25->t1timer);
+	ax25_stop_timer_sync(ax25, &ax25->t2timer);
+	ax25_stop_timer_sync(ax25, &ax25->t3timer);
+	ax25_stop_timer_sync(ax25, &ax25->idletimer);
+}
+
 void ax25_start_heartbeat(ax25_cb *ax25)
 {
-	mod_timer(&ax25->timer, jiffies + 5 * HZ);
+	ax25_arm_timer(ax25, &ax25->timer, 5 * HZ);
 }
 
 void ax25_start_t1timer(ax25_cb *ax25)
 {
-	mod_timer(&ax25->t1timer, jiffies + ax25->t1);
+	ax25_arm_timer(ax25, &ax25->t1timer, ax25->t1);
 }
 
 void ax25_start_t2timer(ax25_cb *ax25)
 {
-	mod_timer(&ax25->t2timer, jiffies + ax25->t2);
+	ax25_arm_timer(ax25, &ax25->t2timer, ax25->t2);
 }
 
 void ax25_start_t3timer(ax25_cb *ax25)
 {
 	if (ax25->t3 > 0)
-		mod_timer(&ax25->t3timer, jiffies + ax25->t3);
+		ax25_arm_timer(ax25, &ax25->t3timer, ax25->t3);
 	else
-		timer_delete(&ax25->t3timer);
+		ax25_stop_t3timer(ax25);
 }
 
 void ax25_start_idletimer(ax25_cb *ax25)
 {
 	if (ax25->idle > 0)
-		mod_timer(&ax25->idletimer, jiffies + ax25->idle);
+		ax25_arm_timer(ax25, &ax25->idletimer, ax25->idle);
 	else
-		timer_delete(&ax25->idletimer);
+		ax25_stop_idletimer(ax25);
 }
 
 void ax25_stop_heartbeat(ax25_cb *ax25)
 {
-	timer_delete(&ax25->timer);
+	ax25_stop_timer(ax25, &ax25->timer);
 }
 
 void ax25_stop_t1timer(ax25_cb *ax25)
 {
-	timer_delete(&ax25->t1timer);
+	ax25_stop_timer(ax25, &ax25->t1timer);
 }
 
 void ax25_stop_t2timer(ax25_cb *ax25)
 {
-	timer_delete(&ax25->t2timer);
+	ax25_stop_timer(ax25, &ax25->t2timer);
 }
 
 void ax25_stop_t3timer(ax25_cb *ax25)
 {
-	timer_delete(&ax25->t3timer);
+	ax25_stop_timer(ax25, &ax25->t3timer);
 }
 
 void ax25_stop_idletimer(ax25_cb *ax25)
 {
-	timer_delete(&ax25->idletimer);
+	ax25_stop_timer(ax25, &ax25->idletimer);
 }
 
 int ax25_t1timer_running(ax25_cb *ax25)
@@ -141,6 +175,8 @@ static void ax25_heartbeat_expiry(struct timer_list *t)
 		break;
 #endif
 	}
+
+	ax25_cb_put(ax25);
 }
 
 static void ax25_t1timer_expiry(struct timer_list *t)
@@ -160,6 +196,8 @@ static void ax25_t1timer_expiry(struct timer_list *t)
 		break;
 #endif
 	}
+
+	ax25_cb_put(ax25);
 }
 
 static void ax25_t2timer_expiry(struct timer_list *t)
@@ -179,6 +217,8 @@ static void ax25_t2timer_expiry(struct timer_list *t)
 		break;
 #endif
 	}
+
+	ax25_cb_put(ax25);
 }
 
 static void ax25_t3timer_expiry(struct timer_list *t)
@@ -200,6 +240,8 @@ static void ax25_t3timer_expiry(struct timer_list *t)
 		break;
 #endif
 	}
+
+	ax25_cb_put(ax25);
 }
 
 static void ax25_idletimer_expiry(struct timer_list *t)
@@ -221,4 +263,6 @@ static void ax25_idletimer_expiry(struct timer_list *t)
 		break;
 #endif
 	}
+
+	ax25_cb_put(ax25);
 }

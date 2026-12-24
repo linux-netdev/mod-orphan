@@ -456,6 +456,7 @@ void ax25_start_t1timer(ax25_cb *);
 void ax25_start_t2timer(ax25_cb *);
 void ax25_start_t3timer(ax25_cb *);
 void ax25_start_idletimer(ax25_cb *);
+void ax25_stop_timers_sync(ax25_cb *ax25);
 void ax25_stop_heartbeat(ax25_cb *);
 void ax25_stop_t1timer(ax25_cb *);
 void ax25_stop_t2timer(ax25_cb *);
