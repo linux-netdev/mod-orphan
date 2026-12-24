@@ -375,6 +375,13 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 					ax25->state   = AX25_STATE_3;
 				} else {
 					ax25_requeue_frames(ax25);
+					/*
+					 * ax25_kick() sends nothing to a busy
+					 * peer and starts no timer: poll the
+					 * peer later, its RR may get lost.
+					 */
+					if (ax25->condition & AX25_COND_PEER_RX_BUSY)
+						ax25_start_t3timer(ax25);
 				}
 			} else {
 				ax25_std_nr_error_recovery(ax25);
