@@ -336,7 +336,8 @@ void ax25_kick(ax25_cb *ax25)
 	start = (skb_peek(&ax25->ack_queue) == NULL) ? ax25->va : ax25->vs;
 	end   = (ax25->va + ax25->window) % ax25->modulus;
 
-	if (start == end)
+	/* The window may be smaller now than when these frames were sent */
+	if ((start + ax25->modulus - ax25->va) % ax25->modulus >= ax25->window)
 		goto out;
 
 	/*
