@@ -184,8 +184,11 @@ static int ax25_device_event(struct notifier_block *this, unsigned long event,
 void ax25_cb_add(ax25_cb *ax25)
 {
 	spin_lock_bh(&ax25_list_lock);
-	ax25_cb_hold(ax25);
-	hlist_add_head(&ax25->ax25_node, &ax25_list);
+	/* SO_BINDTODEVICE may have put it there before bind() */
+	if (hlist_unhashed(&ax25->ax25_node)) {
+		ax25_cb_hold(ax25);
+		hlist_add_head(&ax25->ax25_node, &ax25_list);
+	}
 	spin_unlock_bh(&ax25_list_lock);
 }
 
@@ -768,7 +771,9 @@ static int ax25_setsockopt(struct socket *sock, int level, int optname,
 		}
 
 		ax25->ax25_dev = ax25_dev_ax25dev(dev);
-		if (!ax25->ax25_dev) {
+		if (!ax25->ax25_dev ||
+		    !READ_ONCE(ax25->ax25_dev->device_up)) {
+			ax25->ax25_dev = NULL;
 			rcu_read_unlock();
 			res = -ENODEV;
 			break;
@@ -776,6 +781,13 @@ static int ax25_setsockopt(struct socket *sock, int level, int optname,
 		ax25_fillin_cb(ax25, ax25->ax25_dev);
 		netdev_hold(dev, &ax25->dev_tracker, GFP_ATOMIC);
 		ax25_dev_hold(ax25->ax25_dev);
+		/*
+		 * ax25_kill_by_device() finds on ax25_list the sockets that
+		 * hold the device, and waits for the RCU readers after it
+		 * has cleared device_up: put a socket that is not bound yet
+		 * on the list before leaving the read side.
+		 */
+		ax25_cb_add(ax25);
 		rcu_read_unlock();
 		break;
 
