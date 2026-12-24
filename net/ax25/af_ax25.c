@@ -261,6 +261,13 @@ static ax25_cb *__ax25_find_cb(const ax25_address *src_addr,
 	ax25_for_each(s, &ax25_list) {
 		if (s->sk && s->sk->sk_type != SOCK_SEQPACKET)
 			continue;
+		/*
+		 * The connection is over, only its socket is still there. A
+		 * socket on this list cannot be freed under ax25_list_lock.
+		 */
+		if (s->sk && s->state == AX25_STATE_0 &&
+		    sock_flag(s->sk, SOCK_DEAD))
+			continue;
 		ax25_dev = READ_ONCE(s->ax25_dev);
 		if (ax25_dev == NULL)
 			continue;
