@@ -53,8 +53,10 @@ void ax25_setup_timers(ax25_cb *ax25)
 static void ax25_arm_timer(ax25_cb *ax25, struct timer_list *timer,
 			   unsigned long delay)
 {
-	if (!mod_timer(timer, jiffies + delay))
+	spin_lock_bh(&ax25->end_lock);
+	if (ax25->end != AX25_DESTROYED && !mod_timer(timer, jiffies + delay))
 		ax25_cb_hold(ax25);
+	spin_unlock_bh(&ax25->end_lock);
 }
 
 static void ax25_stop_timer(ax25_cb *ax25, struct timer_list *timer)
@@ -156,6 +158,10 @@ static void ax25_heartbeat_expiry(struct timer_list *t)
 {
 	int proto = AX25_PROTO_STD_SIMPLEX;
 	ax25_cb *ax25 = timer_container_of(ax25, t, timer);
+	struct sock *sk;
+
+	if (!ax25_enter(ax25, &sk))
+		goto out;
 
 	if (ax25->ax25_dev)
 		proto = ax25->ax25_dev->values[AX25_VALUES_PROTOCOL];
@@ -176,12 +182,18 @@ static void ax25_heartbeat_expiry(struct timer_list *t)
 #endif
 	}
 
+	ax25_leave(sk);
+out:
 	ax25_cb_put(ax25);
 }
 
 static void ax25_t1timer_expiry(struct timer_list *t)
 {
 	ax25_cb *ax25 = timer_container_of(ax25, t, t1timer);
+	struct sock *sk;
+
+	if (!ax25_enter(ax25, &sk))
+		goto out;
 
 	switch (ax25->ax25_dev->values[AX25_VALUES_PROTOCOL]) {
 	case AX25_PROTO_STD_SIMPLEX:
@@ -197,12 +209,18 @@ static void ax25_t1timer_expiry(struct timer_list *t)
 #endif
 	}
 
+	ax25_leave(sk);
+out:
 	ax25_cb_put(ax25);
 }
 
 static void ax25_t2timer_expiry(struct timer_list *t)
 {
 	ax25_cb *ax25 = timer_container_of(ax25, t, t2timer);
+	struct sock *sk;
+
+	if (!ax25_enter(ax25, &sk))
+		goto out;
 
 	switch (ax25->ax25_dev->values[AX25_VALUES_PROTOCOL]) {
 	case AX25_PROTO_STD_SIMPLEX:
@@ -218,12 +236,18 @@ static void ax25_t2timer_expiry(struct timer_list *t)
 #endif
 	}
 
+	ax25_leave(sk);
+out:
 	ax25_cb_put(ax25);
 }
 
 static void ax25_t3timer_expiry(struct timer_list *t)
 {
 	ax25_cb *ax25 = timer_container_of(ax25, t, t3timer);
+	struct sock *sk;
+
+	if (!ax25_enter(ax25, &sk))
+		goto out;
 
 	switch (ax25->ax25_dev->values[AX25_VALUES_PROTOCOL]) {
 	case AX25_PROTO_STD_SIMPLEX:
@@ -241,12 +265,18 @@ static void ax25_t3timer_expiry(struct timer_list *t)
 #endif
 	}
 
+	ax25_leave(sk);
+out:
 	ax25_cb_put(ax25);
 }
 
 static void ax25_idletimer_expiry(struct timer_list *t)
 {
 	ax25_cb *ax25 = timer_container_of(ax25, t, idletimer);
+	struct sock *sk;
+
+	if (!ax25_enter(ax25, &sk))
+		goto out;
 
 	switch (ax25->ax25_dev->values[AX25_VALUES_PROTOCOL]) {
 	case AX25_PROTO_STD_SIMPLEX:
@@ -264,5 +294,7 @@ static void ax25_idletimer_expiry(struct timer_list *t)
 #endif
 	}
 
+	ax25_leave(sk);
+out:
 	ax25_cb_put(ax25);
 }

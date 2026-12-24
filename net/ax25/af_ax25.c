@@ -305,30 +305,50 @@ ax25_cb *ax25_find_cb(const ax25_address *src_addr, ax25_address *dest_addr,
 EXPORT_SYMBOL(ax25_find_cb);
 
 /*
+ *	Start using a connection from the receive path, a timer or an ioctl.
+ *	The caller holds a reference on it, which does not protect its socket:
+ *	hold the socket as well. ax25->sk can be used until ax25_leave().
+ *	Returns false when the connection has been destroyed: ax25->sk is not
+ *	valid any more then.
+ */
+bool ax25_enter(ax25_cb *ax25, struct sock **sk)
+{
+	bool ok;
+
+	spin_lock_bh(&ax25->end_lock);
+	ok = ax25->end != AX25_DESTROYED;
+	*sk = ok ? ax25->sk : NULL;
+	if (*sk)
+		sock_hold(*sk);
+	spin_unlock_bh(&ax25->end_lock);
+
+	return ok;
+}
+
+void ax25_leave(struct sock *sk)
+{
+	if (sk)
+		sock_put(sk);
+}
+
+/*
  *	A new call between two stations ends a connection that its owner has
  *	closed and that only waits for the answer to its DISC. Returns true
  *	when ax25 was in that case.
  */
 bool ax25_end_closing(ax25_cb *ax25)
 {
-	struct sock *sk = NULL;
+	struct sock *sk;
 	bool closing;
 
-	/* A socket is taken off the list before it is freed */
-	spin_lock_bh(&ax25_list_lock);
-	if (!hlist_unhashed(&ax25->ax25_node))
-		sk = ax25->sk;
-	if (sk)
-		sock_hold(sk);
-	spin_unlock_bh(&ax25_list_lock);
-
-	if (!sk)
+	if (!ax25_enter(ax25, &sk))
 		return false;
 
-	closing = ax25->state == AX25_STATE_2 && sock_flag(sk, SOCK_DESTROY);
+	closing = sk && ax25->state == AX25_STATE_2 &&
+		  sock_flag(sk, SOCK_DESTROY);
 	if (closing)
 		ax25_disconnect(ax25, 0);
-	sock_put(sk);
+	ax25_leave(sk);
 
 	return closing;
 }
@@ -384,7 +404,7 @@ void ax25_send_to_raw(ax25_address *addr, struct sk_buff *skb, int proto)
 /*
  *	Deferred destroy.
  */
-void ax25_destroy_socket(ax25_cb *);
+static void __ax25_destroy_socket(ax25_cb *ax25);
 
 /*
  *	Handler for deferred kills.
@@ -398,7 +418,7 @@ static void ax25_destroy_timer(struct timer_list *t)
 
 	bh_lock_sock(sk);
 	sock_hold(sk);
-	ax25_destroy_socket(ax25);
+	__ax25_destroy_socket(ax25);
 	bh_unlock_sock(sk);
 	sock_put(sk);
 }
@@ -409,7 +429,7 @@ static void ax25_destroy_timer(struct timer_list *t)
  *	work. Once it is removed from the queue no interrupt or bottom half
  *	will touch it and we are (fairly 8-) ) safe.
  */
-void ax25_destroy_socket(ax25_cb *ax25)
+static void __ax25_destroy_socket(ax25_cb *ax25)
 {
 	struct sk_buff *skb;
 
@@ -451,13 +471,29 @@ void ax25_destroy_socket(ax25_cb *ax25)
 			ax25->dtimer.expires  = jiffies + 2 * HZ;
 			add_timer(&ax25->dtimer);
 		} else {
-			struct sock *sk=ax25->sk;
-			ax25->sk=NULL;
-			sock_put(sk);
+			/*
+			 * ax25->sk stays: those who entered the connection
+			 * before still use it, and hold the socket.
+			 */
+			sock_put(ax25->sk);
 		}
 	} else {
 		ax25_cb_put(ax25);
 	}
+}
+
+/* close() and the heartbeat may both come here: destroy it only once */
+void ax25_destroy_socket(ax25_cb *ax25)
+{
+	bool destroyed;
+
+	spin_lock_bh(&ax25->end_lock);
+	destroyed = ax25->end == AX25_DESTROYED;
+	ax25->end = AX25_DESTROYED;
+	spin_unlock_bh(&ax25->end_lock);
+
+	if (!destroyed)
+		__ax25_destroy_socket(ax25);
 }
 
 /*
@@ -470,6 +506,7 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 	struct ax25_ctl_struct ax25_ctl;
 	ax25_digi digi;
 	ax25_dev *ax25_dev;
+	struct sock *sk;
 	ax25_cb *ax25;
 	unsigned int k;
 	int ret = 0;
@@ -495,6 +532,12 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 	ax25 = ax25_find_cb(&ax25_ctl.source_addr, &ax25_ctl.dest_addr, &digi, ax25_dev->dev);
 	if (!ax25) {
 		ax25_dev_put(ax25_dev);
+		return -ENOTCONN;
+	}
+
+	if (!ax25_enter(ax25, &sk)) {
+		ax25_dev_put(ax25_dev);
+		ax25_cb_put(ax25);
 		return -ENOTCONN;
 	}
 
@@ -563,6 +606,7 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 	  }
 
 out_put:
+	ax25_leave(sk);
 	ax25_dev_put(ax25_dev);
 	ax25_cb_put(ax25);
 	return ret;
@@ -644,6 +688,7 @@ ax25_cb *ax25_create_cb(void)
 	skb_queue_head_init(&ax25->reseq_queue);
 	skb_queue_head_init(&ax25->xmit_queue);
 	spin_lock_init(&ax25->lock);
+	spin_lock_init(&ax25->end_lock);
 
 	ax25_setup_timers(ax25);
 

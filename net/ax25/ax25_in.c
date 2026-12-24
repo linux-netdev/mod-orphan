@@ -192,10 +192,14 @@ int ax25_rx_iframe(ax25_cb *ax25, struct sk_buff *skb)
  */
 static int ax25_process_rx_frame(ax25_cb *ax25, struct sk_buff *skb, int type, int dama)
 {
+	struct sock *sk;
 	int queued = 0;
 
-	if (ax25->state == AX25_STATE_0)
+	if (!ax25_enter(ax25, &sk))
 		return 0;
+
+	if (ax25->state == AX25_STATE_0)
+		goto out;
 
 	switch (ax25->ax25_dev->values[AX25_VALUES_PROTOCOL]) {
 	case AX25_PROTO_STD_SIMPLEX:
@@ -213,6 +217,8 @@ static int ax25_process_rx_frame(ax25_cb *ax25, struct sk_buff *skb, int type, i
 #endif
 	}
 
+out:
+	ax25_leave(sk);
 	return queued;
 }
 
