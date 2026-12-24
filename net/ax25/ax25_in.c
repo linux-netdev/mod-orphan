@@ -41,6 +41,18 @@ static int ax25_rx_fragment(ax25_cb *ax25, struct sk_buff *skb)
 	if (ax25->fragno != 0) {
 		if (!(*skb->data & AX25_SEG_FIRST)) {
 			if ((ax25->fragno - 1) == (*skb->data & AX25_SEG_REM)) {
+				/*
+				 * Last segment, but no room for the message:
+				 * refuse the segment and keep the others. The
+				 * peer sends it again when we are not busy.
+				 */
+				if (ax25->fragno == 1 && ax25->sk &&
+				    atomic_read(&ax25->sk->sk_rmem_alloc) >=
+				    ax25->sk->sk_rcvbuf) {
+					ax25->condition |= AX25_COND_OWN_RX_BUSY;
+					return 0;
+				}
+
 				/* Enqueue fragment */
 				ax25->fragno = *skb->data & AX25_SEG_REM;
 				skb_pull(skb, 1);	/* skip fragno */
