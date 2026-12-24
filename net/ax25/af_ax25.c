@@ -1222,6 +1222,7 @@ static int ax25_release(struct socket *sock)
 	struct sock *sk = sock->sk;
 	ax25_cb *ax25;
 	ax25_dev *ax25_dev;
+	bool over;
 
 	if (sk == NULL)
 		return 0;
@@ -1280,11 +1281,23 @@ static int ax25_release(struct socket *sock)
 			}
 			ax25_calculate_t1(ax25);
 			ax25_start_t1timer(ax25);
-			ax25->state = AX25_STATE_2;
 			sk->sk_state                = TCP_CLOSE;
 			sk->sk_shutdown            |= SEND_SHUTDOWN;
 			sk->sk_state_change(sk);
+
+			/*
+			 * The connection may have ended meanwhile: then
+			 * ax25_disconnect() has stopped the heartbeat, which
+			 * has to destroy the socket.
+			 */
+			spin_lock_bh(&ax25->end_lock);
 			sock_set_flag(sk, SOCK_DESTROY);
+			over = ax25->end != AX25_LIVE;
+			if (!over)
+				ax25->state = AX25_STATE_2;
+			spin_unlock_bh(&ax25->end_lock);
+			if (over)
+				ax25_start_heartbeat(ax25);
 			break;
 
 		default:
@@ -1566,6 +1579,11 @@ static int __must_check ax25_connect(struct socket *sock,
 		goto out_release;
 	}
 
+	/* A connection this socket had before is over: start afresh */
+	spin_lock_bh(&ax25->end_lock);
+	ax25->end = AX25_LIVE;
+	spin_unlock_bh(&ax25->end_lock);
+
 	/* Move to connecting socket, ax.25 lapb WAIT_UA.. */
 	sock->state        = SS_CONNECTING;
 	sk->sk_state          = TCP_SYN_SENT;
@@ -1588,7 +1606,7 @@ static int __must_check ax25_connect(struct socket *sock,
 #endif
 	}
 
-	ax25->state = AX25_STATE_1;
+	ax25_set_state(ax25, AX25_STATE_1);
 
 	ax25_start_heartbeat(ax25);
 

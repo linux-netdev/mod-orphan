@@ -117,7 +117,7 @@ ax25_cb *ax25_send_frame(struct sk_buff *skb, int paclen, const ax25_address *sr
 	 */
 	ax25_cb_hold(ax25);
 
-	ax25->state = AX25_STATE_1;
+	ax25_set_state(ax25, AX25_STATE_1);
 
 	ax25_start_heartbeat(ax25);
 

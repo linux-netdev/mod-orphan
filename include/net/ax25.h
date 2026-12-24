@@ -231,6 +231,7 @@ typedef struct ax25_dev {
 /* ax25_cb.end */
 enum {
 	AX25_LIVE,
+	AX25_OVER,		/* ax25_disconnect(): until the next connect() */
 	AX25_DESTROYED,		/* by ax25_destroy_socket(): leave it alone */
 };
 
@@ -260,7 +261,7 @@ typedef struct ax25_cb {
 	unsigned char		window;
 	struct timer_list	timer, dtimer;
 	struct sock		*sk;		/* Backlink to socket */
-	spinlock_t		end_lock;	/* protects end */
+	spinlock_t		end_lock;	/* protects end and state */
 	unsigned char		end;		/* AX25_LIVE... */
 	refcount_t		refcount;
 } ax25_cb;
@@ -319,6 +320,8 @@ struct sock *ax25_get_socket(ax25_address *, ax25_address *, int);
 bool ax25_enter(ax25_cb *ax25, struct sock **sk);
 void ax25_leave(struct sock *sk);
 bool ax25_end_closing(ax25_cb *ax25);
+bool ax25_move_state(ax25_cb *ax25, unsigned int from, unsigned char to);
+bool ax25_set_state(ax25_cb *ax25, unsigned char state);
 ax25_cb *ax25_find_cb(const ax25_address *, ax25_address *, ax25_digi *,
 		      struct net_device *);
 void ax25_send_to_raw(ax25_address *, struct sk_buff *, int);

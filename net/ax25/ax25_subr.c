@@ -312,22 +312,55 @@ void ax25_calculate_rtt(ax25_cb *ax25)
 		ax25->rtt = AX25_T1CLAMPHI;
 }
 
+/*
+ *	Change the state of a connection, unless it is over or its state is not
+ *	one of from, a mask of BIT(AX25_STATE_x). Returns true when done.
+ */
+bool ax25_move_state(ax25_cb *ax25, unsigned int from, unsigned char to)
+{
+	bool ok;
+
+	spin_lock_bh(&ax25->end_lock);
+	ok = ax25->end == AX25_LIVE && (BIT(ax25->state) & from);
+	if (ok)
+		ax25->state = to;
+	spin_unlock_bh(&ax25->end_lock);
+
+	return ok;
+}
+
+bool ax25_set_state(ax25_cb *ax25, unsigned char state)
+{
+	return ax25_move_state(ax25, ~0U, state);
+}
+
 void ax25_disconnect(ax25_cb *ax25, int reason)
 {
+	bool closed;
+
+	/*
+	 * First of all: from now on a timer that is running on another CPU
+	 * can neither start T1, T2, T3 or idle again, nor leave state 0.
+	 */
+	spin_lock_bh(&ax25->end_lock);
+	ax25->state = AX25_STATE_0;
+	if (ax25->end == AX25_LIVE)
+		ax25->end = AX25_OVER;
+	closed = !ax25->sk || sock_flag(ax25->sk, SOCK_DESTROY);
+	spin_unlock_bh(&ax25->end_lock);
+
 	ax25_clear_queues(ax25);
 
 	if (reason == ENETUNREACH) {
 		ax25_stop_timers_sync(ax25);
 	} else {
-		if (ax25->sk && !sock_flag(ax25->sk, SOCK_DESTROY))
+		if (!closed)
 			ax25_stop_heartbeat(ax25);
 		ax25_stop_t1timer(ax25);
 		ax25_stop_t2timer(ax25);
 		ax25_stop_t3timer(ax25);
 		ax25_stop_idletimer(ax25);
 	}
-
-	ax25->state = AX25_STATE_0;
 
 	ax25_link_failed(ax25, reason);
 

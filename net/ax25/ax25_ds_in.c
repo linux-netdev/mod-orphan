@@ -56,7 +56,8 @@ static int ax25_ds_state1_machine(ax25_cb *ax25, struct sk_buff *skb, int framet
 		ax25->vs      = 0;
 		ax25->va      = 0;
 		ax25->vr      = 0;
-		ax25->state   = AX25_STATE_3;
+		if (!ax25_set_state(ax25, AX25_STATE_3))
+			break;
 		ax25->n2count = 0;
 		/* I frames left unacknowledged by a link reset: send them again */
 		ax25_requeue_frames(ax25);
@@ -195,7 +196,7 @@ static int ax25_ds_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int framet
 				ax25_ds_enquiry_response(ax25);
 		} else {
 			ax25_ds_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
@@ -216,14 +217,14 @@ static int ax25_ds_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int framet
 				ax25_ds_enquiry_response(ax25);
 		} else {
 			ax25_ds_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
 	case AX25_I:
 		if (!ax25_validate_nr(ax25, nr)) {
 			ax25_ds_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 			break;
 		}
 		if (ax25->condition & AX25_COND_PEER_RX_BUSY) {
@@ -265,7 +266,7 @@ static int ax25_ds_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int framet
 	case AX25_FRMR:
 	case AX25_ILLEGAL:
 		ax25_ds_establish_data_link(ax25);
-		ax25->state = AX25_STATE_1;
+		ax25_set_state(ax25, AX25_STATE_1);
 		break;
 
 	default:

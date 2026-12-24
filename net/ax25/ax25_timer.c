@@ -53,8 +53,11 @@ void ax25_setup_timers(ax25_cb *ax25)
 static void ax25_arm_timer(ax25_cb *ax25, struct timer_list *timer,
 			   unsigned long delay)
 {
+	/* The heartbeat still has to clean up a connection that is over */
+	unsigned char last = timer == &ax25->timer ? AX25_OVER : AX25_LIVE;
+
 	spin_lock_bh(&ax25->end_lock);
-	if (ax25->end != AX25_DESTROYED && !mod_timer(timer, jiffies + delay))
+	if (ax25->end <= last && !mod_timer(timer, jiffies + delay))
 		ax25_cb_hold(ax25);
 	spin_unlock_bh(&ax25->end_lock);
 }
