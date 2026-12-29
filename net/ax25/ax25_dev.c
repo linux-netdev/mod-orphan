@@ -129,7 +129,7 @@ void ax25_dev_device_down(struct net_device *dev)
 	 */
 	list_for_each_entry(s, &ax25_dev_list, list)
 		if (s->forward == dev)
-			s->forward = NULL;
+			WRITE_ONCE(s->forward, NULL);
 
 	list_for_each_entry(s, &ax25_dev_list, list) {
 		if (s == ax25_dev) {
@@ -146,6 +146,7 @@ void ax25_dev_device_down(struct net_device *dev)
 int ax25_fwd_ioctl(unsigned int cmd, struct ax25_fwd_struct *fwd)
 {
 	ax25_dev *ax25_dev, *fwd_dev;
+	int err = 0;
 
 	if ((ax25_dev = ax25_addr_ax25dev(&fwd->port_from)) == NULL)
 		return -EINVAL;
@@ -157,44 +158,49 @@ int ax25_fwd_ioctl(unsigned int cmd, struct ax25_fwd_struct *fwd)
 			ax25_dev_put(ax25_dev);
 			return -EINVAL;
 		}
-		if (ax25_dev->forward) {
-			ax25_dev_put(fwd_dev);
-			ax25_dev_put(ax25_dev);
-			return -EINVAL;
-		}
-		ax25_dev->forward = fwd_dev->dev;
+		/*
+		 * ax25_kill_by_device() clears device_up before
+		 * ax25_dev_device_down() takes ax25_dev_lock to remove the
+		 * forwarding to the device.
+		 */
+		spin_lock_bh(&ax25_dev_lock);
+		if (ax25_dev->forward || !READ_ONCE(fwd_dev->device_up))
+			err = -EINVAL;
+		else
+			WRITE_ONCE(ax25_dev->forward, fwd_dev->dev);
+		spin_unlock_bh(&ax25_dev_lock);
 		ax25_dev_put(fwd_dev);
-		ax25_dev_put(ax25_dev);
 		break;
 
 	case SIOCAX25DELFWD:
-		if (!ax25_dev->forward) {
-			ax25_dev_put(ax25_dev);
-			return -EINVAL;
-		}
-		ax25_dev->forward = NULL;
-		ax25_dev_put(ax25_dev);
+		spin_lock_bh(&ax25_dev_lock);
+		if (ax25_dev->forward)
+			WRITE_ONCE(ax25_dev->forward, NULL);
+		else
+			err = -EINVAL;
+		spin_unlock_bh(&ax25_dev_lock);
 		break;
 
 	default:
-		ax25_dev_put(ax25_dev);
-		return -EINVAL;
+		err = -EINVAL;
+		break;
 	}
 
-	return 0;
+	ax25_dev_put(ax25_dev);
+	return err;
 }
 
 struct net_device *ax25_fwd_dev(struct net_device *dev)
 {
+	struct net_device *forward;
 	ax25_dev *ax25_dev;
 
 	if ((ax25_dev = ax25_dev_ax25dev(dev)) == NULL)
 		return dev;
 
-	if (ax25_dev->forward == NULL)
-		return dev;
+	forward = READ_ONCE(ax25_dev->forward);
 
-	return ax25_dev->forward;
+	return forward ? forward : dev;
 }
 
 /*
