@@ -84,6 +84,17 @@ static int __must_check ax25_rt_add(struct ax25_routes_struct *route)
 
 	write_lock_bh(&ax25_route_lock);
 
+	/*
+	 * ax25_kill_by_device() clears device_up before ax25_rt_device_down()
+	 * takes ax25_route_lock to remove the routes of the device: a route
+	 * added after that would never be removed.
+	 */
+	if (!READ_ONCE(ax25_dev->device_up)) {
+		write_unlock_bh(&ax25_route_lock);
+		ax25_dev_put(ax25_dev);
+		return -EINVAL;
+	}
+
 	ax25_rt = ax25_route_list;
 	while (ax25_rt != NULL) {
 		if (ax25cmp(&ax25_rt->callsign, &route->dest_addr) == 0 &&
