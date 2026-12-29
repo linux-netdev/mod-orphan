@@ -118,11 +118,12 @@ void ax25_dev_device_down(struct net_device *dev)
 
 	ax25_unregister_dev_sysctl(ax25_dev);
 
-	spin_lock_bh(&ax25_dev_lock);
-
 #ifdef CONFIG_AX25_DAMA_SLAVE
+	/* Not under ax25_dev_lock: ax25_ds_timeout() takes it to send DISC */
 	timer_shutdown_sync(&ax25_dev->dama.slave_timer);
 #endif
+
+	spin_lock_bh(&ax25_dev_lock);
 
 	/*
 	 *	Remove any packet forwarding that points to this device.

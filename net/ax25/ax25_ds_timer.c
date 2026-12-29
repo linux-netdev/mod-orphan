@@ -29,11 +29,9 @@
 static void ax25_ds_timeout(struct timer_list *);
 
 /*
- *	Add DAMA slave timeout timer to timer list.
- *	Unlike the connection based timers the timeout function gets
- *	triggered every second. Please note that NET_AX25_DAMA_SLAVE_TIMEOUT
- *	(aka /proc/sys/net/ax25/{dev}/dama_slave_timeout) is still in
- *	1/10th of a second.
+ *	DAMA slave timeout timer, started again at each poll of the master:
+ *	it expires when the master has been silent for
+ *	/proc/sys/net/ax25/{dev}/dama_slave_timeout milliseconds. 0 means never.
  */
 
 void ax25_ds_setup_timer(ax25_dev *ax25_dev)
@@ -49,12 +47,16 @@ void ax25_ds_del_timer(ax25_dev *ax25_dev)
 
 void ax25_ds_set_timer(ax25_dev *ax25_dev)
 {
+	unsigned long timeout;
+
 	if (ax25_dev == NULL)		/* paranoia */
 		return;
 
-	ax25_dev->dama.slave_timeout =
-		msecs_to_jiffies(ax25_dev->values[AX25_VALUES_DS_TIMEOUT]) / 10;
-	mod_timer(&ax25_dev->dama.slave_timer, jiffies + HZ);
+	timeout = msecs_to_jiffies(ax25_dev->values[AX25_VALUES_DS_TIMEOUT]);
+	if (timeout)
+		mod_timer(&ax25_dev->dama.slave_timer, jiffies + timeout);
+	else
+		timer_delete(&ax25_dev->dama.slave_timer);
 }
 
 /*
@@ -70,11 +72,6 @@ static void ax25_ds_timeout(struct timer_list *t)
 
 	if (ax25_dev == NULL || !ax25_dev->dama.slave)
 		return;			/* Yikes! */
-
-	if (!ax25_dev->dama.slave_timeout || --ax25_dev->dama.slave_timeout) {
-		ax25_ds_set_timer(ax25_dev);
-		return;
-	}
 
 	/*
 	 * ax25_disconnect() locks the socket: not under ax25_list_lock, that

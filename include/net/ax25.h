@@ -208,7 +208,6 @@ static inline void ax25_route_lock_unuse(void)
 typedef struct {
 	char			slave;			/* slave_mode?   */
 	struct timer_list	slave_timer;		/* timeout timer */
-	unsigned short		slave_timeout;		/* when? */
 } ax25_dama_info;
 
 typedef struct ax25_dev {
