@@ -307,9 +307,10 @@ static int ax25_rcv(struct sk_buff *skb, struct net_device *dev,
 					kfree_skb(skb);
 				} else {
 					/*
-					 *	Remove the control and PID.
+					 *	Remove the control field;
+					 *	recvmsg() removes the PID.
 					 */
-					skb_pull(skb, 2);
+					skb_pull(skb, 1);
 					if (sock_queue_rcv_skb(sk, skb) != 0)
 						kfree_skb(skb);
 				}
