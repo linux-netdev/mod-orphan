@@ -65,6 +65,7 @@ void ax25_ds_set_timer(ax25_dev *ax25_dev)
 static void ax25_ds_timeout(struct timer_list *t)
 {
 	ax25_dev *ax25_dev = timer_container_of(ax25_dev, t, dama.slave_timer);
+	struct sock *sk;
 	ax25_cb *ax25;
 
 	if (ax25_dev == NULL || !ax25_dev->dama.slave)
@@ -75,13 +76,34 @@ static void ax25_ds_timeout(struct timer_list *t)
 		return;
 	}
 
+	/*
+	 * ax25_disconnect() locks the socket: not under ax25_list_lock, that
+	 * is taken with the socket locked elsewhere. Start again after each
+	 * connection, the list may have changed; a connection dealt with is
+	 * no longer in DAMA mode.
+	 */
 	spin_lock(&ax25_list_lock);
+again:
 	ax25_for_each(ax25, &ax25_list) {
 		if (ax25->ax25_dev != ax25_dev || !(ax25->condition & AX25_COND_DAMA_MODE))
 			continue;
 
-		ax25_send_control(ax25, AX25_DISC, AX25_POLLON, AX25_COMMAND);
-		ax25_disconnect(ax25, ETIMEDOUT);
+		ax25->condition &= ~AX25_COND_DAMA_MODE;
+		ax25_cb_hold(ax25);
+		spin_unlock(&ax25_list_lock);
+
+		if (ax25_enter(ax25, &sk)) {
+			if (ax25->state != AX25_STATE_0) {
+				ax25_send_control(ax25, AX25_DISC, AX25_POLLON,
+						  AX25_COMMAND);
+				ax25_disconnect(ax25, ETIMEDOUT);
+			}
+			ax25_leave(sk);
+		}
+		ax25_cb_put(ax25);
+
+		spin_lock(&ax25_list_lock);
+		goto again;
 	}
 	spin_unlock(&ax25_list_lock);
 
