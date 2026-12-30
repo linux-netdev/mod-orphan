@@ -786,6 +786,9 @@ struct rose_neigh *rose_get_neigh(rose_address *addr, unsigned char *cause,
 						rose_link_bring_up(down);
 					goto out;
 				}
+				/* A call in transit does not wait for a link */
+				if (route_frame)
+					failed = 1;
 				/* The first one is the preferred one. */
 				if (!route_frame && !down &&
 				    !rose_ftimer_running(node->neighbour[i]))
