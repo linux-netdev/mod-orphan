@@ -459,14 +459,14 @@ static int rose_create_facilities(unsigned char *buffer, struct rose_sock *rose)
 			*p++ = FAC_NATIONAL_DIGIS;
 			*p++ = AX25_ADDR_LEN * (rose->source_ndigis + rose->dest_ndigis);
 			for (nb = 0 ; nb < rose->source_ndigis ; nb++) {
-				if (++maxdigi >= ROSE_MAX_DIGIS)
+				if (++maxdigi > ROSE_MAX_DIGIS)
 					break;
 				memcpy(p, &rose->source_digis[nb], AX25_ADDR_LEN);
 				p[6] |= AX25_HBIT;
 				p += AX25_ADDR_LEN;
 			}
 			for (nb = 0 ; nb < rose->dest_ndigis ; nb++) {
-				if (++maxdigi >= ROSE_MAX_DIGIS)
+				if (++maxdigi > ROSE_MAX_DIGIS)
 					break;
 				memcpy(p, &rose->dest_digis[nb], AX25_ADDR_LEN);
 				p[6] &= ~AX25_HBIT;
