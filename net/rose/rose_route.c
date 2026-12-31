@@ -786,6 +786,9 @@ struct rose_neigh *rose_get_neigh(rose_address *addr, unsigned char *cause,
 						rose_link_bring_up(down);
 					goto out;
 				}
+				/* A call in transit does not wait for a link */
+				if (route_frame)
+					failed = 1;
 				/* The first one is the preferred one. */
 				if (!route_frame && !down &&
 				    !rose_ftimer_running(node->neighbour[i]))
@@ -1107,8 +1110,13 @@ int rose_route_frame(struct sk_buff *skb, ax25_cb *ax25)
 				rose->neighbour	 = NULL;
 				rose->lci	 = 0;
 				rose->state	 = ROSE_STATE_0;
+				/*
+				 * A connect() still waiting on this call must
+				 * not take its end for a success.
+				 */
+				sk->sk_err	 = sk->sk_state == TCP_SYN_SENT ?
+						   ECONNREFUSED : 0;
 				sk->sk_state	 = TCP_CLOSE;
-				sk->sk_err	 = 0;
 				sk->sk_shutdown	 |= SEND_SHUTDOWN;
 				if (!sock_flag(sk, SOCK_DEAD)) {
 					sk->sk_state_change(sk);
