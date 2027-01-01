@@ -294,7 +294,8 @@ static int ax25_std_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 				}
 			}
 		} else {
-			if (ax25->condition & AX25_COND_REJECT) {
+			if (ax25_iframe_is_dup(ax25, ns) ||
+			    (ax25->condition & AX25_COND_REJECT)) {
 				if (pf) ax25_std_enquiry_response(ax25);
 			} else {
 				ax25->condition |= AX25_COND_REJECT;
@@ -449,7 +450,8 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 				}
 			}
 		} else {
-			if (ax25->condition & AX25_COND_REJECT) {
+			if (ax25_iframe_is_dup(ax25, ns) ||
+			    (ax25->condition & AX25_COND_REJECT)) {
 				if (pf) ax25_std_enquiry_response(ax25);
 			} else {
 				ax25->condition |= AX25_COND_REJECT;

@@ -252,7 +252,8 @@ static int ax25_ds_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int framet
 				}
 			}
 		} else {
-			if (ax25->condition & AX25_COND_REJECT) {
+			if (ax25_iframe_is_dup(ax25, ns) ||
+			    (ax25->condition & AX25_COND_REJECT)) {
 				if (pf) ax25_ds_enquiry_response(ax25);
 			} else {
 				ax25->condition |= AX25_COND_REJECT;

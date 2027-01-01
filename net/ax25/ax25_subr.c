@@ -112,6 +112,16 @@ int ax25_validate_nr(ax25_cb *ax25, unsigned short nr)
 }
 
 /*
+ *	An I frame that is out of sequence is either ahead of V(R), a frame is
+ *	missing, or behind it, we have already received it. The window of the
+ *	peer is not known here: take the nearer side.
+ */
+bool ax25_iframe_is_dup(const ax25_cb *ax25, unsigned short ns)
+{
+	return ((ns - ax25->vr) & (ax25->modulus - 1)) > ax25->modulus / 2;
+}
+
+/*
  *	This routine is the centralised routine for parsing the control
  *	information for the different frame formats.
  */
