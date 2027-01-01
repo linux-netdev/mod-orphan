@@ -29,11 +29,9 @@
 static void ax25_ds_timeout(struct timer_list *);
 
 /*
- *	Add DAMA slave timeout timer to timer list.
- *	Unlike the connection based timers the timeout function gets
- *	triggered every second. Please note that NET_AX25_DAMA_SLAVE_TIMEOUT
- *	(aka /proc/sys/net/ax25/{dev}/dama_slave_timeout) is still in
- *	1/10th of a second.
+ *	DAMA slave timeout timer, started again at each poll of the master:
+ *	it expires when the master has been silent for
+ *	/proc/sys/net/ax25/{dev}/dama_slave_timeout milliseconds. 0 means never.
  */
 
 void ax25_ds_setup_timer(ax25_dev *ax25_dev)
@@ -49,12 +47,16 @@ void ax25_ds_del_timer(ax25_dev *ax25_dev)
 
 void ax25_ds_set_timer(ax25_dev *ax25_dev)
 {
+	unsigned long timeout;
+
 	if (ax25_dev == NULL)		/* paranoia */
 		return;
 
-	ax25_dev->dama.slave_timeout =
-		msecs_to_jiffies(ax25_dev->values[AX25_VALUES_DS_TIMEOUT]) / 10;
-	mod_timer(&ax25_dev->dama.slave_timer, jiffies + HZ);
+	timeout = msecs_to_jiffies(ax25_dev->values[AX25_VALUES_DS_TIMEOUT]);
+	if (timeout)
+		mod_timer(&ax25_dev->dama.slave_timer, jiffies + timeout);
+	else
+		timer_delete(&ax25_dev->dama.slave_timer);
 }
 
 /*
@@ -65,23 +67,40 @@ void ax25_ds_set_timer(ax25_dev *ax25_dev)
 static void ax25_ds_timeout(struct timer_list *t)
 {
 	ax25_dev *ax25_dev = timer_container_of(ax25_dev, t, dama.slave_timer);
+	struct sock *sk;
 	ax25_cb *ax25;
 
 	if (ax25_dev == NULL || !ax25_dev->dama.slave)
 		return;			/* Yikes! */
 
-	if (!ax25_dev->dama.slave_timeout || --ax25_dev->dama.slave_timeout) {
-		ax25_ds_set_timer(ax25_dev);
-		return;
-	}
-
+	/*
+	 * ax25_disconnect() locks the socket: not under ax25_list_lock, that
+	 * is taken with the socket locked elsewhere. Start again after each
+	 * connection, the list may have changed; a connection dealt with is
+	 * no longer in DAMA mode.
+	 */
 	spin_lock(&ax25_list_lock);
+again:
 	ax25_for_each(ax25, &ax25_list) {
 		if (ax25->ax25_dev != ax25_dev || !(ax25->condition & AX25_COND_DAMA_MODE))
 			continue;
 
-		ax25_send_control(ax25, AX25_DISC, AX25_POLLON, AX25_COMMAND);
-		ax25_disconnect(ax25, ETIMEDOUT);
+		ax25->condition &= ~AX25_COND_DAMA_MODE;
+		ax25_cb_hold(ax25);
+		spin_unlock(&ax25_list_lock);
+
+		if (ax25_enter(ax25, &sk)) {
+			if (ax25->state != AX25_STATE_0) {
+				ax25_send_control(ax25, AX25_DISC, AX25_POLLON,
+						  AX25_COMMAND);
+				ax25_disconnect(ax25, ETIMEDOUT);
+			}
+			ax25_leave(sk);
+		}
+		ax25_cb_put(ax25);
+
+		spin_lock(&ax25_list_lock);
+		goto again;
 	}
 	spin_unlock(&ax25_list_lock);
 
@@ -155,10 +174,13 @@ void ax25_ds_t3timer_expiry(ax25_cb *ax25)
  */
 void ax25_ds_idletimer_expiry(ax25_cb *ax25)
 {
+	if (!ax25_move_state(ax25, BIT(AX25_STATE_3) | BIT(AX25_STATE_4),
+			     AX25_STATE_2))
+		return;
+
 	ax25_clear_queues(ax25);
 
 	ax25->n2count = 0;
-	ax25->state = AX25_STATE_2;
 
 	ax25_calculate_t1(ax25);
 	ax25_start_t1timer(ax25);

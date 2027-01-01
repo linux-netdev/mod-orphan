@@ -31,11 +31,37 @@ void ax25_ds_nr_error_recovery(ax25_cb *ax25)
 }
 
 /*
+ *	What a poll of the master allows another connection of the port to do
+ */
+static void ax25_ds_poll_other(ax25_cb *ax25o)
+{
+	if (ax25o->state == AX25_STATE_1 || ax25o->state == AX25_STATE_2) {
+		ax25_ds_t1_timeout(ax25o);
+		return;
+	}
+
+	if (!(ax25o->condition & AX25_COND_PEER_RX_BUSY) && ax25o->state == AX25_STATE_3) {
+		ax25_requeue_frames(ax25o);
+		ax25_kick(ax25o);
+	}
+
+	if (ax25o->state == AX25_STATE_1 || ax25o->state == AX25_STATE_2 || skb_peek(&ax25o->ack_queue) != NULL)
+		ax25_ds_t1_timeout(ax25o);
+
+	/* do not start T3 for listening sockets (tnx DD8NE) */
+
+	if (ax25o->state != AX25_STATE_0)
+		ax25_start_t3timer(ax25o);
+}
+
+/*
  *	dl1bke 960114: transmit I frames on DAMA poll
  */
 void ax25_ds_enquiry_response(ax25_cb *ax25)
 {
+	struct sock *sk;
 	ax25_cb *ax25o;
+	bool gone;
 
 	/* Please note that neither DK4EG's nor DG2FEF's
 	 * DAMA spec mention the following behaviour as seen
@@ -75,6 +101,10 @@ void ax25_ds_enquiry_response(ax25_cb *ax25)
 	ax25_start_t3timer(ax25);
 	ax25_ds_set_timer(ax25->ax25_dev);
 
+	/*
+	 * ax25_ds_t1_timeout() may lock the socket of a connection: not under
+	 * ax25_list_lock, that is taken with the socket locked elsewhere.
+	 */
 	spin_lock(&ax25_list_lock);
 	ax25_for_each(ax25o, &ax25_list) {
 		if (ax25o == ax25)
@@ -83,23 +113,20 @@ void ax25_ds_enquiry_response(ax25_cb *ax25)
 		if (ax25o->ax25_dev != ax25->ax25_dev)
 			continue;
 
-		if (ax25o->state == AX25_STATE_1 || ax25o->state == AX25_STATE_2) {
-			ax25_ds_t1_timeout(ax25o);
-			continue;
+		ax25_cb_hold(ax25o);
+		spin_unlock(&ax25_list_lock);
+
+		if (ax25_enter(ax25o, &sk)) {
+			ax25_ds_poll_other(ax25o);
+			ax25_leave(sk);
 		}
 
-		if (!(ax25o->condition & AX25_COND_PEER_RX_BUSY) && ax25o->state == AX25_STATE_3) {
-			ax25_requeue_frames(ax25o);
-			ax25_kick(ax25o);
-		}
-
-		if (ax25o->state == AX25_STATE_1 || ax25o->state == AX25_STATE_2 || skb_peek(&ax25o->ack_queue) != NULL)
-			ax25_ds_t1_timeout(ax25o);
-
-		/* do not start T3 for listening sockets (tnx DD8NE) */
-
-		if (ax25o->state != AX25_STATE_0)
-			ax25_start_t3timer(ax25o);
+		spin_lock(&ax25_list_lock);
+		gone = hlist_unhashed(&ax25o->ax25_node);
+		ax25_cb_put(ax25o);
+		/* Off the list, it has no next: the others wait for a poll */
+		if (gone)
+			break;
 	}
 	spin_unlock(&ax25_list_lock);
 }

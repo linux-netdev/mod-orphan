@@ -184,8 +184,11 @@ static int ax25_device_event(struct notifier_block *this, unsigned long event,
 void ax25_cb_add(ax25_cb *ax25)
 {
 	spin_lock_bh(&ax25_list_lock);
-	ax25_cb_hold(ax25);
-	hlist_add_head(&ax25->ax25_node, &ax25_list);
+	/* SO_BINDTODEVICE may have put it there before bind() */
+	if (hlist_unhashed(&ax25->ax25_node)) {
+		ax25_cb_hold(ax25);
+		hlist_add_head(&ax25->ax25_node, &ax25_list);
+	}
 	spin_unlock_bh(&ax25_list_lock);
 }
 
@@ -258,6 +261,13 @@ static ax25_cb *__ax25_find_cb(const ax25_address *src_addr,
 	ax25_for_each(s, &ax25_list) {
 		if (s->sk && s->sk->sk_type != SOCK_SEQPACKET)
 			continue;
+		/*
+		 * The connection is over, only its socket is still there. A
+		 * socket on this list cannot be freed under ax25_list_lock.
+		 */
+		if (s->sk && s->state == AX25_STATE_0 &&
+		    sock_flag(s->sk, SOCK_DEAD))
+			continue;
 		ax25_dev = READ_ONCE(s->ax25_dev);
 		if (ax25_dev == NULL)
 			continue;
@@ -293,6 +303,55 @@ ax25_cb *ax25_find_cb(const ax25_address *src_addr, ax25_address *dest_addr,
 }
 
 EXPORT_SYMBOL(ax25_find_cb);
+
+/*
+ *	Start using a connection from the receive path, a timer or an ioctl.
+ *	The caller holds a reference on it, which does not protect its socket:
+ *	hold the socket as well. ax25->sk can be used until ax25_leave().
+ *	Returns false when the connection has been destroyed: ax25->sk is not
+ *	valid any more then.
+ */
+bool ax25_enter(ax25_cb *ax25, struct sock **sk)
+{
+	bool ok;
+
+	spin_lock_bh(&ax25->end_lock);
+	ok = ax25->end != AX25_DESTROYED;
+	*sk = ok ? ax25->sk : NULL;
+	if (*sk)
+		sock_hold(*sk);
+	spin_unlock_bh(&ax25->end_lock);
+
+	return ok;
+}
+
+void ax25_leave(struct sock *sk)
+{
+	if (sk)
+		sock_put(sk);
+}
+
+/*
+ *	A new call between two stations ends a connection that its owner has
+ *	closed and that only waits for the answer to its DISC. Returns true
+ *	when ax25 was in that case.
+ */
+bool ax25_end_closing(ax25_cb *ax25)
+{
+	struct sock *sk;
+	bool closing;
+
+	if (!ax25_enter(ax25, &sk))
+		return false;
+
+	closing = sk && ax25->state == AX25_STATE_2 &&
+		  sock_flag(sk, SOCK_DESTROY);
+	if (closing)
+		ax25_disconnect(ax25, 0);
+	ax25_leave(sk);
+
+	return closing;
+}
 
 /*
  *	Add a new connection to the list unless one already exists for the
@@ -345,7 +404,7 @@ void ax25_send_to_raw(ax25_address *addr, struct sk_buff *skb, int proto)
 /*
  *	Deferred destroy.
  */
-void ax25_destroy_socket(ax25_cb *);
+static void __ax25_destroy_socket(ax25_cb *ax25);
 
 /*
  *	Handler for deferred kills.
@@ -359,7 +418,7 @@ static void ax25_destroy_timer(struct timer_list *t)
 
 	bh_lock_sock(sk);
 	sock_hold(sk);
-	ax25_destroy_socket(ax25);
+	__ax25_destroy_socket(ax25);
 	bh_unlock_sock(sk);
 	sock_put(sk);
 }
@@ -370,7 +429,7 @@ static void ax25_destroy_timer(struct timer_list *t)
  *	work. Once it is removed from the queue no interrupt or bottom half
  *	will touch it and we are (fairly 8-) ) safe.
  */
-void ax25_destroy_socket(ax25_cb *ax25)
+static void __ax25_destroy_socket(ax25_cb *ax25)
 {
 	struct sk_buff *skb;
 
@@ -412,13 +471,29 @@ void ax25_destroy_socket(ax25_cb *ax25)
 			ax25->dtimer.expires  = jiffies + 2 * HZ;
 			add_timer(&ax25->dtimer);
 		} else {
-			struct sock *sk=ax25->sk;
-			ax25->sk=NULL;
-			sock_put(sk);
+			/*
+			 * ax25->sk stays: those who entered the connection
+			 * before still use it, and hold the socket.
+			 */
+			sock_put(ax25->sk);
 		}
 	} else {
 		ax25_cb_put(ax25);
 	}
+}
+
+/* close() and the heartbeat may both come here: destroy it only once */
+void ax25_destroy_socket(ax25_cb *ax25)
+{
+	bool destroyed;
+
+	spin_lock_bh(&ax25->end_lock);
+	destroyed = ax25->end == AX25_DESTROYED;
+	ax25->end = AX25_DESTROYED;
+	spin_unlock_bh(&ax25->end_lock);
+
+	if (!destroyed)
+		__ax25_destroy_socket(ax25);
 }
 
 /*
@@ -431,6 +506,7 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 	struct ax25_ctl_struct ax25_ctl;
 	ax25_digi digi;
 	ax25_dev *ax25_dev;
+	struct sock *sk;
 	ax25_cb *ax25;
 	unsigned int k;
 	int ret = 0;
@@ -449,12 +525,19 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 		return -ENODEV;
 
 	digi.ndigi = ax25_ctl.digi_count;
+	digi.lastrepeat = -1;		/* as set by connect() */
 	for (k = 0; k < digi.ndigi; k++)
 		digi.calls[k] = ax25_ctl.digi_addr[k];
 
 	ax25 = ax25_find_cb(&ax25_ctl.source_addr, &ax25_ctl.dest_addr, &digi, ax25_dev->dev);
 	if (!ax25) {
 		ax25_dev_put(ax25_dev);
+		return -ENOTCONN;
+	}
+
+	if (!ax25_enter(ax25, &sk)) {
+		ax25_dev_put(ax25_dev);
+		ax25_cb_put(ax25);
 		return -ENOTCONN;
 	}
 
@@ -523,6 +606,7 @@ static int ax25_ctl_ioctl(const unsigned int cmd, void __user *arg)
 	  }
 
 out_put:
+	ax25_leave(sk);
 	ax25_dev_put(ax25_dev);
 	ax25_cb_put(ax25);
 	return ret;
@@ -604,6 +688,7 @@ ax25_cb *ax25_create_cb(void)
 	skb_queue_head_init(&ax25->reseq_queue);
 	skb_queue_head_init(&ax25->xmit_queue);
 	spin_lock_init(&ax25->lock);
+	spin_lock_init(&ax25->end_lock);
 
 	ax25_setup_timers(ax25);
 
@@ -768,7 +853,9 @@ static int ax25_setsockopt(struct socket *sock, int level, int optname,
 		}
 
 		ax25->ax25_dev = ax25_dev_ax25dev(dev);
-		if (!ax25->ax25_dev) {
+		if (!ax25->ax25_dev ||
+		    !READ_ONCE(ax25->ax25_dev->device_up)) {
+			ax25->ax25_dev = NULL;
 			rcu_read_unlock();
 			res = -ENODEV;
 			break;
@@ -776,6 +863,13 @@ static int ax25_setsockopt(struct socket *sock, int level, int optname,
 		ax25_fillin_cb(ax25, ax25->ax25_dev);
 		netdev_hold(dev, &ax25->dev_tracker, GFP_ATOMIC);
 		ax25_dev_hold(ax25->ax25_dev);
+		/*
+		 * ax25_kill_by_device() finds on ax25_list the sockets that
+		 * hold the device, and waits for the RCU readers after it
+		 * has cleared device_up: put a socket that is not bound yet
+		 * on the list before leaving the read side.
+		 */
+		ax25_cb_add(ax25);
 		rcu_read_unlock();
 		break;
 
@@ -863,7 +957,7 @@ static int ax25_getsockopt(struct socket *sock, int level, int optname,
 
 		if (ax25_dev != NULL && ax25_dev->dev != NULL) {
 			strscpy(devname, ax25_dev->dev->name, sizeof(devname));
-			length = strlen(devname) + 1;
+			length = min_t(int, maxlen, strlen(devname) + 1);
 		} else {
 			*devname = '\0';
 			length = 1;
@@ -884,6 +978,26 @@ static int ax25_getsockopt(struct socket *sock, int level, int optname,
 	return copy_to_user(optval, valptr, length) ? -EFAULT : 0;
 }
 
+/*
+ * A listener queues its pending connections on sk_receive_queue, at the
+ * head, each skb owned by the new socket; data for this socket is owned by
+ * it. A socket that stopped listening, through connect() or its device
+ * going down, may still hold pending connections there.
+ */
+static bool ax25_pending_connection(struct sock *sk)
+{
+	struct sk_buff *skb;
+	unsigned long flags;
+	bool pending;
+
+	spin_lock_irqsave(&sk->sk_receive_queue.lock, flags);
+	skb = skb_peek(&sk->sk_receive_queue);
+	pending = skb && skb->sk != sk;
+	spin_unlock_irqrestore(&sk->sk_receive_queue.lock, flags);
+
+	return pending;
+}
+
 static int ax25_listen(struct socket *sock, int backlog)
 {
 	struct sock *sk = sock->sk;
@@ -891,6 +1005,13 @@ static int ax25_listen(struct socket *sock, int backlog)
 
 	lock_sock(sk);
 	if (sk->sk_type == SOCK_SEQPACKET && sk->sk_state != TCP_LISTEN) {
+		/*
+		 * accept() takes every skb found on the receive queue for a
+		 * pending connection: drop the unread data of a connection
+		 * this socket had before.
+		 */
+		if (!ax25_pending_connection(sk))
+			skb_queue_purge(&sk->sk_receive_queue);
 		sk->sk_max_ack_backlog = backlog;
 		sk->sk_state           = TCP_LISTEN;
 		goto out;
@@ -1101,6 +1222,7 @@ static int ax25_release(struct socket *sock)
 	struct sock *sk = sock->sk;
 	ax25_cb *ax25;
 	ax25_dev *ax25_dev;
+	bool over;
 
 	if (sk == NULL)
 		return 0;
@@ -1159,11 +1281,23 @@ static int ax25_release(struct socket *sock)
 			}
 			ax25_calculate_t1(ax25);
 			ax25_start_t1timer(ax25);
-			ax25->state = AX25_STATE_2;
 			sk->sk_state                = TCP_CLOSE;
 			sk->sk_shutdown            |= SEND_SHUTDOWN;
 			sk->sk_state_change(sk);
+
+			/*
+			 * The connection may have ended meanwhile: then
+			 * ax25_disconnect() has stopped the heartbeat, which
+			 * has to destroy the socket.
+			 */
+			spin_lock_bh(&ax25->end_lock);
 			sock_set_flag(sk, SOCK_DESTROY);
+			over = ax25->end != AX25_LIVE;
+			if (!over)
+				ax25->state = AX25_STATE_2;
+			spin_unlock_bh(&ax25->end_lock);
+			if (over)
+				ax25_start_heartbeat(ax25);
 			break;
 
 		default:
@@ -1176,13 +1310,8 @@ static int ax25_release(struct socket *sock)
 		ax25_destroy_socket(ax25);
 	}
 	if (ax25_dev) {
-		if (!ax25_dev->device_up) {
-			timer_delete_sync(&ax25->timer);
-			timer_delete_sync(&ax25->t1timer);
-			timer_delete_sync(&ax25->t2timer);
-			timer_delete_sync(&ax25->t3timer);
-			timer_delete_sync(&ax25->idletimer);
-		}
+		if (!ax25_dev->device_up)
+			ax25_stop_timers_sync(ax25);
 		netdev_put(ax25_dev->dev, &ax25->dev_tracker);
 		ax25_dev_put(ax25_dev);
 	}
@@ -1280,26 +1409,6 @@ out:
 /*
  *	FIXME: nonblock behaviour looks like it may have a bug.
  */
-/*
- * A listener queues its pending connections on sk_receive_queue, at the
- * head, each skb owned by the new socket; data for this socket is owned by
- * it. A socket that stopped listening, through connect() or its device
- * going down, may still hold pending connections there.
- */
-static bool ax25_pending_connection(struct sock *sk)
-{
-	struct sk_buff *skb;
-	unsigned long flags;
-	bool pending;
-
-	spin_lock_irqsave(&sk->sk_receive_queue.lock, flags);
-	skb = skb_peek(&sk->sk_receive_queue);
-	pending = skb && skb->sk != sk;
-	spin_unlock_irqrestore(&sk->sk_receive_queue.lock, flags);
-
-	return pending;
-}
-
 static int __must_check ax25_connect(struct socket *sock,
 	struct sockaddr_unsized *uaddr, int addr_len, int flags)
 {
@@ -1448,10 +1557,14 @@ static int __must_check ax25_connect(struct socket *sock,
 	if (sk->sk_type == SOCK_SEQPACKET &&
 	    (ax25t=ax25_find_cb(&ax25->source_addr, &fsa->fsa_ax25.sax25_call, digi,
 			 ax25->ax25_dev->dev))) {
-		kfree(digi);
-		err = -EADDRINUSE;		/* Already such a connection */
+		bool closing = ax25_end_closing(ax25t);
+
 		ax25_cb_put(ax25t);
-		goto out_release;
+		if (!closing) {
+			kfree(digi);
+			err = -EADDRINUSE;	/* Already such a connection */
+			goto out_release;
+		}
 	}
 
 	spin_lock_bh(&ax25_list_lock);
@@ -1465,6 +1578,11 @@ static int __must_check ax25_connect(struct socket *sock,
 		sk->sk_state   = TCP_ESTABLISHED;
 		goto out_release;
 	}
+
+	/* A connection this socket had before is over: start afresh */
+	spin_lock_bh(&ax25->end_lock);
+	ax25->end = AX25_LIVE;
+	spin_unlock_bh(&ax25->end_lock);
 
 	/* Move to connecting socket, ax.25 lapb WAIT_UA.. */
 	sock->state        = SS_CONNECTING;
@@ -1488,7 +1606,7 @@ static int __must_check ax25_connect(struct socket *sock,
 #endif
 	}
 
-	ax25->state = AX25_STATE_1;
+	ax25_set_state(ax25, AX25_STATE_1);
 
 	ax25_start_heartbeat(ax25);
 
@@ -1781,9 +1899,31 @@ static int ax25_sendmsg(struct socket *sock, struct msghdr *msg, size_t len)
 	/* Assume the worst case */
 	size = len + ax25->ax25_dev->dev->hard_header_len;
 
-	skb = sock_alloc_send_skb(sk, size, msg->msg_flags&MSG_DONTWAIT, &err);
-	if (skb == NULL)
+	/*
+	 * This may sleep until the peer acknowledges frames: do not keep the
+	 * socket locked meanwhile, and look at its state again afterwards.
+	 */
+	release_sock(sk);
+	skb = sock_alloc_send_skb(sk, size, msg->msg_flags & MSG_DONTWAIT, &err);
+	lock_sock(sk);
+	if (!skb)
 		goto out;
+
+	if (!ax25->ax25_dev) {
+		err = -ENETUNREACH;
+		kfree_skb(skb);
+		goto out;
+	}
+
+	if (sk->sk_shutdown & SEND_SHUTDOWN) {
+		err = -EPIPE;
+		kfree_skb(skb);
+		goto out;
+	}
+
+	/* connect() may have changed the path of the socket */
+	if (!usax)
+		dp = ax25->digipeat;
 
 	skb_reserve(skb, size - len);
 
@@ -1890,18 +2030,16 @@ static int ax25_recvmsg(struct socket *sock, struct msghdr *msg, size_t size,
 		lock_sock(sk);
 	}
 
-	if (!sk_to_ax25(sk)->pidincl)
-		skb_pull(skb, 1);		/* Remove PID */
-
-	skb_reset_transport_header(skb);
-	copied = skb->len;
+	/* Skip the PID, but do not change the skb: MSG_PEEK leaves it queued */
+	off = !sk_to_ax25(sk)->pidincl && skb->len;
+	copied = skb->len - off;
 
 	if (copied > size) {
 		copied = size;
 		msg->msg_flags |= MSG_TRUNC;
 	}
 
-	skb_copy_datagram_msg(skb, 0, msg, copied);
+	skb_copy_datagram_msg(skb, off, msg, copied);
 
 	if (msg->msg_name) {
 		ax25_digi digi;

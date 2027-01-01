@@ -64,7 +64,8 @@ static int ax25_std_state1_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 			ax25->vs      = 0;
 			ax25->va      = 0;
 			ax25->vr      = 0;
-			ax25->state   = AX25_STATE_3;
+			if (!ax25_set_state(ax25, AX25_STATE_3))
+				break;	/* T1 has just given up */
 			ax25->n2count = 0;
 			/*
 			 * The link may have been re-established from state
@@ -198,7 +199,7 @@ static int ax25_std_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 				ax25->n2count = 0;
 		} else {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
@@ -247,7 +248,7 @@ static int ax25_std_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 			if (ax25->n2count == ax25->n2) {
 				ax25->n2count = 1;
 				ax25_std_transmit_enquiry(ax25);
-				ax25->state = AX25_STATE_4;
+				ax25_set_state(ax25, AX25_STATE_4);
 				break;
 			}
 			ax25->n2count++;
@@ -256,14 +257,14 @@ static int ax25_std_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 			ax25_requeue_frames(ax25);
 		} else {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
 	case AX25_I:
 		if (!ax25_validate_nr(ax25, nr)) {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 			break;
 		}
 		if (ax25->condition & AX25_COND_PEER_RX_BUSY) {
@@ -307,7 +308,7 @@ static int ax25_std_state3_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 	case AX25_FRMR:
 	case AX25_ILLEGAL:
 		ax25_std_establish_data_link(ax25);
-		ax25->state = AX25_STATE_1;
+		ax25_set_state(ax25, AX25_STATE_1);
 		break;
 
 	default:
@@ -345,7 +346,7 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 		ax25->vs        = 0;
 		ax25->va        = 0;
 		ax25->vr        = 0;
-		ax25->state     = AX25_STATE_3;
+		ax25_set_state(ax25, AX25_STATE_3);
 		ax25->n2count   = 0;
 		ax25_requeue_frames(ax25);
 		break;
@@ -372,13 +373,20 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 				ax25_frames_acked(ax25, nr);
 				if (ax25->vs == ax25->va) {
 					ax25_start_t3timer(ax25);
-					ax25->state   = AX25_STATE_3;
+					ax25_set_state(ax25, AX25_STATE_3);
 				} else {
 					ax25_requeue_frames(ax25);
+					/*
+					 * ax25_kick() sends nothing to a busy
+					 * peer and starts no timer: poll the
+					 * peer later, its RR may get lost.
+					 */
+					if (ax25->condition & AX25_COND_PEER_RX_BUSY)
+						ax25_start_t3timer(ax25);
 				}
 			} else {
 				ax25_std_nr_error_recovery(ax25);
-				ax25->state = AX25_STATE_1;
+				ax25_set_state(ax25, AX25_STATE_1);
 			}
 			break;
 		}
@@ -388,7 +396,7 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 			ax25_frames_acked(ax25, nr);
 		} else {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
@@ -401,13 +409,13 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 				ax25_frames_acked(ax25, nr);
 				if (ax25->vs == ax25->va) {
 					ax25_start_t3timer(ax25);
-					ax25->state   = AX25_STATE_3;
+					ax25_set_state(ax25, AX25_STATE_3);
 				} else {
 					ax25_requeue_frames(ax25);
 				}
 			} else {
 				ax25_std_nr_error_recovery(ax25);
-				ax25->state = AX25_STATE_1;
+				ax25_set_state(ax25, AX25_STATE_1);
 			}
 			break;
 		}
@@ -418,14 +426,14 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 			ax25_requeue_frames(ax25);
 		} else {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 		}
 		break;
 
 	case AX25_I:
 		if (!ax25_validate_nr(ax25, nr)) {
 			ax25_std_nr_error_recovery(ax25);
-			ax25->state = AX25_STATE_1;
+			ax25_set_state(ax25, AX25_STATE_1);
 			break;
 		}
 		ax25_frames_acked(ax25, nr);
@@ -462,7 +470,7 @@ static int ax25_std_state4_machine(ax25_cb *ax25, struct sk_buff *skb, int frame
 	case AX25_FRMR:
 	case AX25_ILLEGAL:
 		ax25_std_establish_data_link(ax25);
-		ax25->state = AX25_STATE_1;
+		ax25_set_state(ax25, AX25_STATE_1);
 		break;
 
 	default:
