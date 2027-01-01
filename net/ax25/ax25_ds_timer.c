@@ -155,10 +155,13 @@ void ax25_ds_t3timer_expiry(ax25_cb *ax25)
  */
 void ax25_ds_idletimer_expiry(ax25_cb *ax25)
 {
+	if (!ax25_move_state(ax25, BIT(AX25_STATE_3) | BIT(AX25_STATE_4),
+			     AX25_STATE_2))
+		return;
+
 	ax25_clear_queues(ax25);
 
 	ax25->n2count = 0;
-	ax25->state = AX25_STATE_2;
 
 	ax25_calculate_t1(ax25);
 	ax25_start_t1timer(ax25);

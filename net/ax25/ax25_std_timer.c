@@ -34,8 +34,13 @@ void ax25_std_heartbeat_expiry(ax25_cb *ax25)
 		bh_lock_sock(sk);
 
 	switch (ax25->state) {
-	case AX25_STATE_0:
 	case AX25_STATE_2:
+		/* The peer has not answered yet: T1 sends DISC again */
+		if (timer_pending(&ax25->t1timer))
+			break;
+		fallthrough;
+
+	case AX25_STATE_0:
 		/* Magic here: If we listen() and a new link dies before it
 		   is accepted() it isn't 'dead' so doesn't get removed. */
 		if (!sk || sock_flag(sk, SOCK_DESTROY) ||
@@ -77,18 +82,24 @@ void ax25_std_t2timer_expiry(ax25_cb *ax25)
 
 void ax25_std_t3timer_expiry(ax25_cb *ax25)
 {
+	if (!ax25_move_state(ax25, BIT(AX25_STATE_3) | BIT(AX25_STATE_4),
+			     AX25_STATE_4))
+		return;
+
 	ax25->n2count = 0;
 	ax25_std_transmit_enquiry(ax25);
-	ax25->state   = AX25_STATE_4;
 }
 
 void ax25_std_idletimer_expiry(ax25_cb *ax25)
 {
+	if (!ax25_move_state(ax25, BIT(AX25_STATE_3) | BIT(AX25_STATE_4),
+			     AX25_STATE_2))
+		return;
+
 	ax25_clear_queues(ax25);
 
 	ax25->n2count = 0;
 	ax25_send_control(ax25, AX25_DISC, AX25_POLLON, AX25_COMMAND);
-	ax25->state   = AX25_STATE_2;
 
 	ax25_calculate_t1(ax25);
 	ax25_start_t1timer(ax25);
@@ -144,9 +155,10 @@ void ax25_std_t1timer_expiry(ax25_cb *ax25)
 		break;
 
 	case AX25_STATE_3:
+		if (!ax25_move_state(ax25, BIT(AX25_STATE_3), AX25_STATE_4))
+			return;
 		ax25->n2count = 1;
 		ax25_std_transmit_enquiry(ax25);
-		ax25->state   = AX25_STATE_4;
 		break;
 
 	case AX25_STATE_4:
